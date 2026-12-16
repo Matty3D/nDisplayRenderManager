@@ -251,6 +251,8 @@ class App(TkinterDnD.Tk):
                 self.export_format.set(choice)
             if isinstance(settings.get("remove_alpha"), bool):
                 self.remove_alpha.set(settings["remove_alpha"])
+            if isinstance(settings.get("auto_preview"), bool):
+                self.auto_preview.set(settings["auto_preview"])
             exclude = settings.get("batch_exclude", "")
             if isinstance(exclude, str):
                 self.batch_exclude.set(exclude)
@@ -278,6 +280,7 @@ class App(TkinterDnD.Tk):
             "ocio_version": 2,
             "export_format": self.export_format.get(),
             "remove_alpha": self.remove_alpha.get(),
+            "auto_preview": self.auto_preview.get(),
             "config_path": self.config_path.get(),
             "source_space": self.source_space.get(),
             "destination_space": self.destination_space.get(),

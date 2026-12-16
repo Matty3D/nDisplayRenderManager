@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 from tkinter import filedialog, ttk
 
+from grouping import GroupEditing
 from manager_tools import Tools
 from media import CODECS, NOTCH, PROFILES, RATES
 from planning import (
@@ -24,6 +25,7 @@ from planning import (
     describe,
     destination,
     group_inputs,
+    manual,
     order_key,
     output_extensions,
     plan,
@@ -34,7 +36,7 @@ from studio import layout
 from viewports import viewport
 
 
-class Queue(Tools):
+class Queue(GroupEditing, Tools):
     """Keep one tab's inputs and settings separate from jobs already running."""
 
     def __init__(self, panel, owner, mode):
@@ -135,11 +137,13 @@ class Queue(Tools):
             alpha=alpha,
             audio=a.video.keep_audio.get(),
             orders=dict(self.orders),
+            claimed={p for key, paths in self.groups.items() if manual(key) for p in paths},
         )
 
     def update_fields(self):
         video = self.mode == "ProRes"
         mov = self.active in (MOV, CLIP)
+        self.join_btn.config(state="normal" if self.can_join() else "disabled")
         self.expected_menu.config(
             state="disabled" if self.active in (CLIP, FRAMES) or self.watch else "readonly"
         )
@@ -187,7 +191,21 @@ class Queue(Tools):
 
     def snapshot(self):
         return {
-            "files": [str(p) for files in self.groups.values() for p in files],
+            "files": [
+                str(p) for key, files in self.groups.items() if not manual(key) for p in files
+            ],
+            "manual": [
+                {
+                    "position": i,
+                    "folder": str(key[0]),
+                    "name": key[1],
+                    "frame": key[2],
+                    "scheme": key[3],
+                    "paths": list(map(str, files)),
+                }
+                for i, (key, files) in enumerate(self.groups.items())
+                if manual(key)
+            ],
             "folders": list(map(str, self.folders)),
             "orders": dict(self.orders),
             "failed": [[list(k), sorted(v)] for k, v in self.failures.items()],
@@ -198,11 +216,22 @@ class Queue(Tools):
 
     def load_snapshot(self, data):
         self.restoring = True
+        self.undo_groups = self.reveal_key = None
         self.groups = {}
         self.folders = [Path(p) for p in data.get("folders", [])]
         self.orders = data.get("orders", {})
         self.failures = {tuple(k): set(v) for k, v in data.get("failed", [])}
         group_inputs(self.groups, [Path(p) for p in data.get("files", [])], self.active)
+        if self.active in (VIEWS, MOV) and data.get("manual"):
+            # Preserve manual order directly. Parsing these filenames again would
+            # recreate the incorrect groups the user just fixed.
+            rows = list(self.groups.items())
+            for group in data["manual"]:
+                key = (Path(group["folder"]), group["name"], group["frame"], group["scheme"])
+                paths = list(dict.fromkeys(map(Path, group["paths"])))
+                if manual(key) and paths:
+                    rows.insert(group["position"], (key, paths))
+            self.groups = dict(rows)
         apply_orders(self.groups, self.orders)
         self.first.set(data.get("first", ""))
         self.last.set(data.get("last", ""))
@@ -253,14 +282,14 @@ class Queue(Tools):
                     self.fps.set("24")
                 self.app.notify.set(data.get("notify", True))
                 self.load_snapshot(self.banks.get(self.active, {}))
-        except (OSError, ValueError, TypeError, AttributeError) as exc:
+        except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
             self.owner.status.set("Could not restore queue — " + str(exc))
         self.restoring = False
         self.update_fields()
         self.buttons()
         self.refresh(save=False)
 
-    def add(self, paths):
+    def add(self, paths, target=""):
         if self.busy or not paths:
             return
         if self.incoming:
@@ -280,6 +309,12 @@ class Queue(Tools):
         def added():
             queued = self.incoming[len(paths) :]
             self.incoming = []
+            if target and inputs and not folders:
+                self.join_into(target, inputs)
+                if queued:
+                    self.add(queued)
+                return
+            self.undo_groups = None
             self.folders = list(dict.fromkeys(self.folders + folders))
             group_inputs(self.groups, inputs, self.active)
             apply_orders(self.groups, self.orders)
@@ -332,6 +367,8 @@ class Queue(Tools):
     def refresh(self, save=True, ignored=0):
         if self.busy or self.incoming:
             return
+        self.cancel_drag()
+        reveal, self.reveal_key = self.reveal_key, None
         self.revision += 1
         revision = self.revision
         self.indexing = False
@@ -346,6 +383,8 @@ class Queue(Tools):
 
         def insert(parent, item, key, paths, loose):
             name, error = describe(key, paths, o)
+            if not key and len(paths) > 1:
+                name = "Unmatched files"
             if key and key[2] is not None:
                 name += "  •  " + key[2]
             if error:
@@ -356,20 +395,22 @@ class Queue(Tools):
                 "end",
                 item,
                 text=name,
-                values=(error or f"{len(paths)} inputs    {paths[0].parent}",),
-                tags=("warning",) if error else (),
-                open=loose and len(self.groups) <= 5,
+                values=(
+                    ("Manual  •  " if manual(key) else "")
+                    + (error or f"{len(paths)} inputs    {key[0] if key else paths[0].parent}"),
+                ),
+                tags=("warning",) if error else ("manual",) if manual(key) else (),
+                open=loose and (len(self.groups) <= 5 or (reveal is not None and key == reveal)),
             )
             if loose:
-                for j, p in enumerate(paths):
-                    t.insert(
-                        item,
-                        "end",
-                        f"f{item[1:]}_{j}",
-                        text=p.name,
-                        values=(str(p.parent),),
-                        tags=("dim",),
-                    )
+                self.insert_files(item, paths)
+            elif self.active in (MOV, VIEWS):
+                t.insert(item, "end", "pending-" + item)
+            if reveal is not None and key == reveal:
+                t.selection_set(item)
+                t.focus(item)
+                t.see(item)
+                t.focus_set()
 
         loose = list(self.groups.items())
         folders = self.folders[:]
@@ -395,6 +436,9 @@ class Queue(Tools):
                     t.set(item, "source", "Folder unavailable")
                     warnings.append("Folder unavailable — " + str(p))
                     continue
+                if not groups and any(path.parent == p for path in o.claimed):
+                    t.set(item, "source", "Inputs moved to manual jobs")
+                    continue
                 t.set(item, "source", f"{len(groups)} sets    {p.parent}")
                 for j, (key, paths) in enumerate(groups.items()):
                     insert(item, f"s{i}_{j}", key, paths, False)
@@ -413,6 +457,8 @@ class Queue(Tools):
                     self.app.after(5, populate)
                     return
             self.indexing = False
+            self.join_btn.config(state="normal" if self.can_join() else "disabled")
+            self.monitor.draw()
             self.total.config(text=f"{len(self.rows)} sets")
             status = f"{len(self.groups)} loose sets • {len(self.folders)} folders"
             if warnings:
@@ -423,6 +469,11 @@ class Queue(Tools):
                 status += "    •    Ready for preflight"
             if ignored:
                 status += f" • Ignored {ignored} incompatible items."
+            if reveal and reveal in self.groups:
+                name, error = describe(reveal, self.groups[reveal], o)
+                status = f"Joined {len(self.groups[reveal])} files in {name}  •  " + (
+                    error or "Drag to reorder. Ctrl+Z undoes this join."
+                )
             self.owner.status.set(status)
 
         if folders:
@@ -431,20 +482,28 @@ class Queue(Tools):
             populate()
 
     def selected(self):
-        item = self.tree.focus() or next(iter(self.rows), "")
+        selection = self.tree.selection()
+        item = (
+            selection[0] if len(selection) == 1 else self.tree.focus() or next(iter(self.rows), "")
+        )
         if item.startswith("d"):
             item = next(iter(self.tree.get_children(item)), "")
         if item.startswith("f"):
-            item = "g" + item[1:].split("_")[0]
+            item = self.tree.parent(item)
         if item not in self.rows:
             raise ValueError("Select a set in the queue.")
         return self.rows[item]
 
     def preview_paths(self):
         key, paths = self.selected()
-        warning = describe(key, paths, self.options(False))[1]
-        if warning:
-            raise ValueError(warning)
+        # Seeing a partial set helps the operator find its missing views.
+        # Unmatched names share a holding row, which can contain many unrelated
+        # files. Only decode an individual child from that row.
+        if not key and len(paths) > 1:
+            selected = self.tree.selection()
+            if len(selected) == 1 and selected[0].startswith("f"):
+                return self.paths_for(selected[0])
+            raise ValueError("Expand Unmatched files and select one file to preview it.")
         return list(paths)
 
     def changed(self, *args):
@@ -453,6 +512,15 @@ class Queue(Tools):
         self.monitor.reset()
         if self.preview:
             self.preview.close()
+        if self.app.auto_preview.get():
+            self.monitor.schedule()
+
+    def preview_toggled(self):
+        # Both checkboxes share a preference. Cancel work on the hidden tab too.
+        for queue in (self.app.queue, self.app.video.queue):
+            queue.monitor.reset()
+        if self.app.auto_preview.get():
+            self.monitor.schedule()
 
     def open_preview(self):
         from preview import Preview
@@ -470,24 +538,32 @@ class Queue(Tools):
             return
         # Store viewport IDs instead of paths so every frame in the shot follows
         # the same order, including files discovered on a later folder refresh.
-        self.orders[order_key(key)] = [viewport(p).index for p in paths]
-        apply_orders(self.groups, self.orders)
+        if manual(key):
+            old[:] = paths
+        else:
+            self.orders[order_key(key)] = [viewport(p).order_id for p in paths]
+            apply_orders(self.groups, self.orders)
         for item, (k, files) in self.rows.items():
-            if k and order_key(k) == order_key(key):
+            if k and (k == key if manual(key) else order_key(k) == order_key(key)):
                 apply_orders({k: files}, self.orders)
                 for child, p in zip(self.tree.get_children(item), files):
-                    self.tree.item(child, text=p.name)
+                    if child.startswith("f"):
+                        self.tree.item(child, text=p.name, values=(str(p.parent),))
         if self.monitor.tiles:
             self.monitor.tiles = {p: self.monitor.tiles[p] for p in paths}
             self.monitor.draw()
+        elif self.monitor.loading:
+            # A decode that started before a drag has the old tile order.
+            self.monitor.reset()
+            self.monitor.schedule()
         if self.preview:
             self.preview.reload()
-        self.owner.status.set("Updated the viewport order across this shot.")
+        self.owner.status.set(
+            "Updated the manual stitch order."
+            if manual(key)
+            else "Updated the viewport order across this shot."
+        )
         self.persist()
-
-    def drop(self, event):
-        self.add(self.tree.tk.splitlist(event.data))
-        return "copy"
 
     def pick(self):
         if not self.busy:
@@ -532,9 +608,10 @@ class Queue(Tools):
     def remove(self):
         if self.busy:
             return
+        self.undo_groups = None
         ids = self.tree.selection()
         for i, (key, files) in enumerate(list(self.groups.items())):
-            files[:] = [p for j, p in enumerate(files) if f"f{i}_{j}" not in ids]
+            files[:] = [p for j, p in enumerate(files) if f"fg{i}_{j}" not in ids]
             if not files or f"g{i}" in ids:
                 del self.groups[key]
         self.folders = [p for i, p in enumerate(self.folders) if f"d{i}" not in ids]
@@ -543,6 +620,7 @@ class Queue(Tools):
     def clear(self):
         if self.busy:
             return
+        self.undo_groups = None
         self.incoming = []
         self.groups.clear()
         self.folders.clear()
@@ -559,7 +637,7 @@ class Queue(Tools):
             return
         if item.startswith("f"):
             key, files = self.selected()
-            i = int(item.split("_")[1])
+            i = self.tree.index(item)
             if key and 0 <= i + n < len(files):
                 paths = files[:]
                 paths[i], paths[i + n] = paths[i + n], paths[i]
@@ -610,6 +688,7 @@ class Queue(Tools):
         box.configure(state="disabled")
 
     def buttons(self):
+        self.join_btn.config(state="normal" if self.can_join() else "disabled")
         for btn in (self.go, self.check):
             btn.config(state="disabled" if self.busy else "normal")
         for btn in (self.pause_btn, self.stop_btn):

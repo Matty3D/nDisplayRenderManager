@@ -83,6 +83,7 @@ class Options:
     watch: bool = False
     orders: dict = field(default_factory=dict)
     inputs: set = field(default_factory=set)
+    claimed: set = field(default_factory=set)
 
     @property
     def input_ext(self):
@@ -120,12 +121,18 @@ def group_inputs(groups, paths, source):
             files.append(path)
 
 
+def manual(key):
+    """Manual rows keep their destination folder, shot and frame when reordered."""
+    return bool(key and key[3].startswith("manual:"))
+
+
 def read_folder(folder, opts):
     paths = sorted(
         (
             p
             for p in folder.iterdir()
             if p.suffix.lower() == opts.input_ext
+            and p not in opts.claimed
             and not p.name.startswith(".")
             and p.is_file()
             and (opts.source == FRAMES or not re.search(r"_merged\d*$", p.stem, re.IGNORECASE))
@@ -149,14 +156,25 @@ def apply_orders(groups, orders):
     if not orders:
         return
     for key, paths in groups.items():
-        if key and key[3] in ("direction", "vp", "number"):
+        if key and key[3] in ("direction", "vp", "number", "node"):
             order = orders.get(order_key(key))
             if order:
                 ranks = {index: i for i, index in enumerate(order)}
-                paths.sort(key=lambda p: ranks.get(viewport(p).index, len(order)))
+                paths.sort(key=lambda p: ranks.get(viewport(p).order_id, len(order)))
 
 
 def describe(key, paths, opts):
+    if manual(key):
+        # Manual membership overrides the filename rules only. Media checks,
+        # frame continuity, expected count and destination protections still run.
+        _, name, frame, _ = key
+        if len(paths) < 2:
+            return name, "Add another file to this manual stitch."
+        if opts.expected and opts.expected != len(paths):
+            return name, f"Expected {opts.expected} VPs, found {len(paths)}"
+        if opts.sequence and frame is None:
+            return name, "EXR movies need a frame number for each manual stitch."
+        return name, ""
     if not key:
         if opts.source == FRAMES:
             return paths[
@@ -222,9 +240,9 @@ def gaps(numbers, first=None, last=None):
     return "Missing frames " + ", ".join(missing[:8]) if missing else ""
 
 
-def tasks(groups, opts):
+def tasks(group_rows, opts):
     by_shot = defaultdict(list)
-    for key, paths in groups.items():
+    for key, paths in group_rows:
         opts.inputs.update(paths)
         shot, error = describe(key, paths, opts)
         frame = key[2] if key else None
@@ -232,13 +250,19 @@ def tasks(groups, opts):
             if frame is not None:
                 continue
             error = error or "This range needs explicit frame numbers."
-        scheme = key[3] if key else "unknown"
-        by_shot[paths[0].parent, shot.casefold(), scheme].append((frame, paths, error, shot))
+        # A corrected frame stays in its original shot alongside untouched frames.
+        scheme = key[3].removeprefix("manual:") if key else "unknown"
+        folder = key[0] if key else paths[0].parent
+        by_shot[folder, shot.casefold(), scheme].append((frame, paths, error, shot))
     for (folder, base, scheme), rows in by_shot.items():
         shot = rows[0][3]
-        if scheme == "direction" and (folder, base, "vp") in by_shot:
+        if scheme == "node" and (folder, base, "vp") in by_shot:
+            shot += "_nodes"
+        if scheme == "direction" and any((folder, base, s) in by_shot for s in ("vp", "node")):
             shot += "_LCR"
-        if scheme == "number" and any((folder, base, s) in by_shot for s in ("vp", "direction")):
+        if scheme == "number" and any(
+            (folder, base, s) in by_shot for s in ("vp", "direction", "node")
+        ):
             shot += "_numbered"
         framed = [r[0] for r in rows if r[0] is not None]
         missing = gaps(framed, opts.first, opts.last) if not opts.watch else ""
@@ -301,16 +325,28 @@ def destination(job, opts, ext):
 
 
 def plan(groups, folders, opts):
-    result = list(tasks(groups, opts))
+    # Explicitly joined files belong to exactly one row, even when a source
+    # folder is rescanned during preflight or a retry.
+    opts.claimed = {p for key, paths in groups.items() if manual(key) for p in paths}
+    claimed_folders = {p.parent for p in opts.claimed}
+    rows = list(groups.items())
+    failures = []
     for folder in folders:
         try:
-            sets = list(tasks(read_folder(folder, opts), opts))
-            if not sets:
+            scanned = read_folder(folder, opts)
+            if not scanned and folder in claimed_folders:
+                continue
+            if not scanned or (
+                opts.input_ext == ".exr"
+                and all(k and k[2] is not None and not opts.selected(k[2]) for k in scanned)
+            ):
                 raise ValueError("No matching inputs in the selected range.")
-            result.extend(sets)
+            rows.extend(scanned.items())
         except (OSError, ValueError) as exc:
-            result.append(Task(opts.mode, folder, folder.name, folder.name, [[]], [None], str(exc)))
-    return result
+            failures.append(
+                Task(opts.mode, folder, folder.name, folder.name, [[]], [None], str(exc))
+            )
+    return list(tasks(rows, opts)) + failures
 
 
 def destinations(items, opts, overrides=None):

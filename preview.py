@@ -183,7 +183,7 @@ class Preview:
 
 
 class Monitor:
-    """Only the explicitly requested set gets decoded. The cache holds one set."""
+    """Decode just the current selection, with at most one worker per queue."""
 
     def __init__(self, parent, q):
         self.q = q
@@ -193,6 +193,8 @@ class Monitor:
         self.tiles = {}
         self.token = 0
         self.loading = False
+        self.timer = None
+        self.waiting = False
         self.drag = None
         self.note = ""
         self.rects = []
@@ -206,10 +208,39 @@ class Monitor:
         # Invalidating the token tells a worker that the selection changed.
         # Its late result must never replace a newer preview.
         self.token += 1
+        if self.timer is not None:
+            self.canvas.after_cancel(self.timer)
+            self.timer = None
+        self.waiting = False
         self.tiles = {}
         self.note = ""
         self.drag = None
         self.draw()
+
+    def has_selection(self):
+        selected = self.q.tree.selection()
+        return (
+            self.q.app.auto_preview.get()
+            and len(selected) == 1
+            and self.q.job_row(selected[0])
+            and self.canvas.winfo_ismapped()
+        )
+
+    def schedule(self):
+        # A short delay lets fast clicks and arrow-key navigation settle.
+        # Folder headers and an unselected queue never trigger decoding.
+        if self.has_selection():
+            self.timer = self.canvas.after(125, self.load_selection)
+
+    def load_selection(self):
+        self.timer = None
+        if not self.has_selection():
+            return
+        if self.loading:
+            # A previous decode is still finishing. Keep only the newest request.
+            self.waiting = True
+        else:
+            self.load()
 
     def load(self):
         if self.loading:
@@ -253,6 +284,10 @@ class Monitor:
 
     def loaded(self, token, tiles, note):
         self.loading = False
+        if self.waiting:
+            self.waiting = False
+            self.load_selection()
+            return
         if token == self.token:
             self.tiles = tiles
             self.note = note
@@ -305,11 +340,13 @@ class Monitor:
                     cy + 1,
                     fill="#538e88",
                 )
-            msg = self.note or (
-                "Select a job and load its preview"
-                if self.q.tree.get_children()
-                else "Drop files or folders here"
-            )
+            if not self.q.tree.get_children():
+                msg = "Drop files or folders here"
+            elif not self.q.app.auto_preview.get():
+                msg = "Auto preview is off   •   Use Expand for a single job"
+            else:
+                msg = "Select a job to preview it"
+            msg = self.note or msg
             c.create_text(
                 mid,
                 cy + 42,
@@ -349,9 +386,7 @@ class Monitor:
         if self.q.busy:
             return
         if not self.tiles:
-            if self.q.tree.get_children():
-                self.load()
-            else:
+            if not self.q.tree.get_children():
                 self.q.pick()
         else:
             self.drag = self.index(e.x)

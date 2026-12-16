@@ -3,15 +3,21 @@ nDisplay Render Manager | Windows x64 user guide
 Getting started
 1. Choose Image processing or Video processing. For video, select the source type before adding files. Each video source has its own input list.
 2. Drag in files or folders. Expected VPs defaults to Auto for new queues. Select an exact count to catch a missing final viewport or use Watch folder. Saved counts are restored per source. Hover over a control or focus it and press F1 for help. Press Esc to dismiss a tip. More also offers Add subfolders and Paste paths. Press F5 to refresh a folder.
-3. Select a set and click Load preview. Only this set is decoded, in a background thread. Drag a thumbnail to change its position for the entire shot in the same folder. Expand opens a full-size panorama. Scroll to zoom, drag to pan and double-click to fit.
+3. Select a job to see its thumbnails. Auto preview starts on. Only the selected job is decoded in the background. Uncheck Auto preview to disable automatic loading for both tabs. The app remembers your preference. Drag a thumbnail to change its position. Expand opens a full-size panorama on demand. Scroll to zoom, drag to pan and double-click to fit.
 4. Select your output settings. Preflight checks the queue without exporting. View report lists warnings, estimated space, destinations and failures. Run queue starts the export.
 
 Stitch order
 Names are case-insensitive. A folder, shot, naming convention and frame define a set.
-1. Use VP_0, VP_1 and so on. The last number in Shot.VP_0.0042.exr is the frame.
-2. Use all three directions in Left, Center, Right order. Examples include Left.mov, Center.mov and Right.mov or Shot_Left.0042.exr, Shot_Center.0042.exr and Shot_Right.0042.exr. The direction can precede the shot name. Use dots, underscores, spaces or hyphens to separate words.
-3. Otherwise, trailing numbers sort numerically. Wall_01, Wall_2 and Wall_10 stitch in that order. This also works with Wall1 or numbers alone. For frame sequences, use explicit viewport names or choose EXR sequence for already assembled frames.
+1. For multiple nodes, Node1VP_0, Node1VP_1, Node2VP_0 and Node2VP_1 form one set in that order. The same VP number can occur on different nodes. Stage.Node1VP_0.0042.exr includes a shot and frame. Count all views across all nodes for Expected VPs.
+2. Use VP_0, VP_1 and so on. The last number in Shot.VP_0.0042.exr is the frame.
+3. Use all three directions in Left, Center, Right order. Examples include Left.mov, Center.mov and Right.mov or Shot_Left.0042.exr, Shot_Center.0042.exr and Shot_Right.0042.exr. The direction can precede the shot name. Use dots, underscores, spaces or hyphens to separate words.
+4. Otherwise, trailing numbers sort numerically. Wall_01, Wall_2 and Wall_10 stitch in that order. This also works with Wall1 or numbers alone. For frame sequences, use explicit viewport names or choose EXR sequence for already assembled frames.
 Unknown names, duplicate positions and incomplete sets are reported and skipped. Use Auto for complete VP sets, three named directions, or at least two unique numerical suffixes.
+
+Correct a stitch
+Expand jobs or folders to see their files. Drag a file or job onto another job, or select files using Ctrl or Shift and click Join (Ctrl+G). Drop files from Explorer onto an existing job to add them directly. Drop them on empty space for automatic grouping. The target files come first.
+Manual jobs keep their membership and order after refresh or restart. Drag files within a job or drag preview tiles to reorder them. Ctrl+Z undoes the latest grouping. More > Auto-group selected restores automatic detection. Files stay in place on disk.
+Use these controls for image stitches, MOV viewports and EXR viewports. Each EXR movie frame needs its own set. Folder watch uses automatic naming.
 
 Image processing
 Choose EXR, JPEG, PNG, PNG 16-bit or TIFF 16-bit. The EXR + options also write the original precision panorama. OCIO applies to previews and converted outputs. EXR preserves the source channel types. PNG and TIFF can keep an available A channel when Remove alpha is cleared. JPEG has no alpha.

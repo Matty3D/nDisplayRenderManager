@@ -6,25 +6,36 @@ from pathlib import Path
 from typing import NamedTuple
 
 VP = re.compile(r"(?:(.+)[._-])?VP_(\d+)(?:[._-](\d+))?", re.IGNORECASE)
+# A viewport number can start over on each render node. Keep both numbers
+# so Node2VP_0 follows Node1VP_1, and so Node10 sorts after Node2.
+NODE_VP = re.compile(
+    r"(?:(.+?)[._ -])?Node[._ #\-]?(\d+)[._ -]?VP[_-]?(\d+)(?:[._ -](\d+))?",
+    re.IGNORECASE,
+)
 DIRECTIONS = ("Left", "Center", "Right")
 _direction = "(?P<direction>" + "|".join(DIRECTIONS) + ")"
 _frame = r"(?:[._ -](?P<frame>\d+))?"
 _trailing = re.compile(r"(?:(?P<name>.+)[._ -])?" + _direction + _frame, re.IGNORECASE | re.ASCII)
 _leading = re.compile(_direction + r"[._ -](?P<name>.+?)" + _frame, re.IGNORECASE | re.ASCII)
 _number = re.compile(r"(.*?)[._ -]?([0-9]+)")
-UNKNOWN_ORDER = (
-    "Cannot determine stitch order. Use VP_0, Left/Center/Right or a shared name ending in numbers."
-)
+UNKNOWN_ORDER = "Cannot determine stitch order. Drag files together or select them and click Join."
 
 
 class Viewport(NamedTuple):
     name: str
-    index: int
+    index: int | tuple[int, int]
     frame: str | None
     scheme: str
 
     def key(self, folder):
         return folder, self.name.casefold(), self.frame, self.scheme
+
+    @property
+    def order_id(self):
+        # JSON turns tuples into lists. Save a stable, hashable ID for reordering.
+        if self.scheme == "node":
+            return f"{self.index[0]}:{self.index[1]}"
+        return self.index
 
 
 def viewport(path) -> Viewport | None:
@@ -36,6 +47,10 @@ def parse_stem(stem: str) -> Viewport | None:
     # An explicit viewport followed by a frame number takes precedence over a suffix.
     if re.search(r"_merged\d*$", stem, re.IGNORECASE):
         return None
+    match = NODE_VP.fullmatch(stem)
+    if match:
+        name, node, index, frame = match.groups()
+        return Viewport(name or "", (int(node), int(index)), frame, "node")
     match = VP.fullmatch(stem)
     if match:
         name, index, frame = match.groups()
@@ -62,6 +77,16 @@ def issue(paths, count):
     if any(v.key(p.parent) != key for p, v in zip(paths, views)):
         return "Use one folder, shot, frame and naming convention per stitch."
     ids = [v.index for v in views]
+    if first.scheme == "node":
+        if len(set(ids)) != len(ids):
+            return "Duplicate node and viewport number"
+        if len(ids) < 2:
+            return "Fewer than two inputs"
+        if count and len(ids) != count:
+            return f"Expected {count} VPs across all nodes, found {len(ids)}"
+        # Node IDs and viewport counts are configuration-dependent. Use the
+        # total when specified, without imposing a fixed number per node.
+        return ""
     # Simple suffixes are ordered labels and may have gaps, such as 1, 2, 10.
     # Explicit VP indices must be consecutive and start at zero.
     if first.scheme == "number":

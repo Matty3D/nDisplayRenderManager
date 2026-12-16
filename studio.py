@@ -30,8 +30,8 @@ BUTTON_HELP = {
     "Watch folder…": "Choose an exact viewport count first. Image and MOV viewport queues can watch subfolders for sets that stay unchanged for 30 seconds. Existing outputs are skipped. Click again to stop.",
     "Create review PDF…": "Make a review page for each merged JPEG, PNG or TIFF. Use filenames ending in _merged and optional _Top images for overhead views.",
     "Expand  ↗": "Open the selected set at full resolution. Scroll to zoom, drag to pan and double-click to fit.",
-    "Load preview": "Decode just the selected set. Drag thumbnails to change the order for this shot across frames. Movies show their first frame.",
-    "More ▾": "Add subfolders, paste paths, refresh the file list, reorder items or clear the queue. F5 refreshes folder contents.",
+    "Join": "Select files or jobs with Ctrl or Shift, then click Join (Ctrl+G). Or drag files onto a job. The target comes first. Ctrl+Z undoes the latest join. No files move on disk.",
+    "More ▾": "Undo a join, restore automatic grouping, add subfolders, paste paths, refresh the file list, reorder items or clear the queue. F5 refreshes folder contents.",
     "Remove": "Remove the selected loose files, sets or source folders from the queue. Files stay on disk.",
     "Add folder": "Group matching files in one folder. To search nested folders, choose More and then Add subfolders.",
     "+  Add files": "Pick individual files for the current source. The queue groups viewports by folder, shot and frame. You can also press Ctrl+O.",
@@ -51,7 +51,7 @@ def viewport_help(q):
         return "Single MOV processes each clip separately. Choose MOV viewports to stitch synchronized clips together."
     return (
         "A viewport is one piece of the panorama. Auto uses filenames to count the views. "
-        "Left, Center and Right always require three. Choose a number to catch a missing last view in a numbered set or to watch a folder."
+        "For Node1VP_0 names, count all views across all nodes. Left, Center and Right require three. Choose an exact count to catch missing views or to watch a folder."
     )
 
 
@@ -218,6 +218,7 @@ def build(app):
         head, text="Render Manager", style="Base.TLabel", font=(FONT, -21), foreground="#b4c3d5"
     ).pack(side="left", padx=7)
     app.notify = tk.BooleanVar(value=True)
+    app.auto_preview = tk.BooleanVar(value=True)
     notify = ttk.Checkbutton(head, text="Notify on completion", variable=app.notify)
     notify.pack(side="right", ipadx=6, ipady=4)
     help_for(
@@ -542,7 +543,15 @@ def layout(q, panel):
     q.dimensions = ttk.Label(head, style="Muted.TLabel")
     q.dimensions.pack(side="left", padx=12)
     button(head, "Expand  ↗", q.open_preview, "Quiet.TButton", "right")
-    button(head, "Load preview", lambda: q.monitor.load(), "Action.TButton", "right", padx=4)
+    q.preview_check = ttk.Checkbutton(
+        head, text="Auto preview", variable=q.app.auto_preview, command=q.preview_toggled
+    )
+    q.preview_check.pack(side="right", padx=8)
+    help_for(
+        q.preview_check,
+        "Auto preview",
+        "Load thumbnails in the background when you select one job. Movies use the first frame. Turn this off for both tabs to skip automatic decoding. Expand still works on demand.",
+    )
     q.monitor = Monitor(main, q)
     q.monitor.canvas.grid(row=1, column=0, sticky="nsew")
     q.monitor.canvas.drop_target_register(DND_FILES)
@@ -556,6 +565,8 @@ def layout(q, panel):
         tools, tearoff=False, bg=PANEL, fg=TEXT, activebackground="#24454a", activeforeground=ACCENT
     )
     for label, command in [
+        ("Undo last grouping    Ctrl+Z", q.undo_join),
+        ("Auto-group selected", q.regroup_selected),
         ("Add subfolders", q.subfolders),
         ("Paste paths", q.paste),
         ("Refresh", q.refresh),
@@ -572,6 +583,7 @@ def layout(q, panel):
         "right",
     )
     button(tools, "Remove", q.remove, "Quiet.TButton", "right", padx=3)
+    q.join_btn = button(tools, "Join", q.join_selected, "Quiet.TButton", "right")
     button(tools, "Add folder", q.folder, side="right", padx=5)
     button(tools, "+  Add files", q.pick, "Action.TButton", "right")
     body = ttk.Frame(main)
@@ -589,8 +601,18 @@ def layout(q, panel):
     t.tag_configure("dim", foreground=DIM)
     t.drop_target_register(DND_FILES)
     t.dnd_bind("<<Drop>>", q.drop)
+    q.install_grouping()
     t.bind("<<TreeviewSelect>>", q.changed)
-    t.bind("<Double-1>", lambda e: q.open_preview())
+    # The tree's disclosure arrow expands a job without opening a separate
+    # full-resolution window or decoding an entire folder.
+    t.bind(
+        "<Double-1>",
+        lambda e: (
+            q.open_preview()
+            if q.job_row(t.identify_row(e.y)) and "indicator" not in t.identify_element(e.x, e.y)
+            else None
+        ),
+    )
     t.bind("<Delete>", lambda e: q.remove())
     inspector(q, right)
     top = row(footer, 2)
